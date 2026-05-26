@@ -1,0 +1,87 @@
+model:
+  name: LiquidAI/LFM2.5-350M
+  trust_remote_code: false
+
+letta:
+  # Simulated Letta agent loop settings. No real Letta API credentials are used.
+  max_steps: 20
+  include_return_message_types:
+    - assistant_message
+    - tool_call_message
+    - tool_return_message
+    - approval_request_message
+    - approval_response_message
+
+simulated_letta:
+  # operator prompts the fine-tuning operator for tool returns when stdin is a
+  # TTY.
+  tool_response_mode: operator
+  # Empty means prompt for every supported tool. Add tool names here to prompt
+  # only for selected tools.
+  operator_tools: []
+
+interactive:
+  enabled: true
+  # All prompts and hidden expected tool metadata are provided live by the
+  # fine-tuning operator. There are no fallback tasks or templates.
+  max_rewarded_turns: 11
+  system_prompt: >-
+    <base_instructions>
+    You are a helpful self-improving agent with advanced memory and file system
+    capabilities. You have memory blocks that are always in context and external
+    memory that can be searched with tools. Use tools when they are needed,
+    avoid unnecessary tools, and provide a useful response after tool execution.
+    </base_instructions>
+binary_reward:
+  reward: 1.0
+  punishment: -1.0
+
+training:
+  output_dir: outputs/letta-lfm2.5-350m-tool-calling-grpo
+  learning_rate: 0.000001
+  per_device_train_batch_size: 1
+  gradient_accumulation_steps: 16
+  num_train_epochs: 1
+  max_steps: 150
+  num_generations: 4
+  max_prompt_length: 4096
+  max_completion_length: 1024
+  beta: 0.08
+  temperature: 0.1
+  top_k: 50
+  repetition_penalty: 1.05
+  max_grad_norm: 0.3
+  warmup_ratio: 0.03
+  logging_steps: 5
+  save_steps: 100
+  save_strategy: steps
+  lr_scheduler_type: cosine
+  optim: adamw_torch
+  seed: 42
+  dataloader_num_workers: 0
+  remove_unused_columns: false
+  gradient_checkpointing: true
+  gradient_checkpointing_kwargs:
+    use_reentrant: false
+  bf16: true
+  fp16: false
+  report_to: none
+
+peft:
+  type: lora
+  r: 8
+  lora_alpha: 16
+  lora_dropout: 0.05
+  bias: none
+  task_type: CAUSAL_LM
+  target_modules:
+    - q_proj
+    - k_proj
+    - v_proj
+    - o_proj
+
+merge_lora:
+  enabled: true
+  output_dir: outputs/letta-lfm2.5-350m-tool-calling-grpo-merged
+  dtype: auto
+  safe_serialization: true
