@@ -684,6 +684,7 @@ class AgentToolCallReward:
         conversation_controller: InteractiveConversationController | None = None,
         environment: SimulatedLettaEnvironment | None = None,
     ) -> None:
+        self.__name__ = "agent_tool_call_reward"
         self.letta_config = letta_config
         self.binary_config = binary_config
         self.conversation_controller = conversation_controller
@@ -894,8 +895,6 @@ def build_initial_live_task() -> list[PromptScenario]:
 
 
 def build_interactive_stream_and_reward(config: dict[str, Any]):
-    from datasets import IterableDataset
-
     interactive_config = build_interactive_config(config)
     environment = build_simulated_letta_environment(config)
     controller = InteractiveConversationController(
@@ -903,9 +902,29 @@ def build_interactive_stream_and_reward(config: dict[str, Any]):
         interactive_config=interactive_config,
         environment=environment,
     )
-    train_stream = IterableDataset.from_generator(controller.examples)
+    train_stream = LivePromptDataset(controller, require_mapping(config, "training"))
     reward = build_reward(config, conversation_controller=controller, environment=environment)
     return train_stream, reward
+
+
+class LivePromptDataset:
+    def __init__(
+        self,
+        controller: InteractiveConversationController,
+        training_config: dict[str, Any],
+    ) -> None:
+        self.controller = controller
+        self.length = max(1, int(training_config.get("max_steps", 1)))
+
+    def __len__(self) -> int:
+        return self.length
+
+    def __getitem__(self, _: int) -> dict[str, Any]:
+        return {
+            "prompt": self.controller.current_prompt(),
+            "expected_tools": list(self.controller.current_scenario.expected_tools),
+            "response_keywords": list(self.controller.current_scenario.response_keywords),
+        }
 
 
 def build_training_stream_and_reward(config: dict[str, Any]):
@@ -918,9 +937,20 @@ def build_training_stream_and_reward(config: dict[str, Any]):
 
 
 def build_training_args(config: dict[str, Any]):
+    import inspect
+
     from trl import GRPOConfig
 
-    training = require_mapping(config, "training")
+    training = dict(require_mapping(config, "training"))
+    supported_keys = set(inspect.signature(GRPOConfig.__init__).parameters)
+    unsupported_keys = sorted(set(training) - supported_keys)
+    for key in unsupported_keys:
+        training.pop(key)
+    if unsupported_keys:
+        print(
+            "Ignoring unsupported GRPOConfig training keys: "
+            + ", ".join(unsupported_keys)
+        )
     return GRPOConfig(**training)
 
 
