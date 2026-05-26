@@ -19,6 +19,7 @@ SIMULATED_LETTA_TOOLS = {
     "file_read",
     "web_search",
 }
+DEFAULT_SIMULATED_LETTA_TOOLS = frozenset(SIMULATED_LETTA_TOOLS)
 DEFAULT_LETTA_SYSTEM_PROMPT = """<base_instructions>
 You are a helpful self-improving agent with advanced memory and file system capabilities.
 You have memory blocks that are always in context and external memory that can be searched with tools.
@@ -49,6 +50,7 @@ class InteractiveConfig:
 class SimulatedLettaConfig:
     memory_blocks: dict[str, str]
     default_tool_output: str
+    extra_tools: dict[str, str] | None = None
     archival_memory: tuple[str, ...] = ()
     files: dict[str, str] | None = None
     web_results: dict[str, str] | None = None
@@ -259,12 +261,14 @@ class SimulatedLettaEnvironment:
         self.files = dict(config.files or {})
         self.web_results = dict(config.web_results or {})
         self.default_tool_output = config.default_tool_output
+        self.extra_tools = dict(config.extra_tools or {})
         self.tool_response_mode = config.tool_response_mode
         self.operator_tools = set(config.operator_tools)
         self.conversation_history: list[dict[str, str]] = []
 
-    def reset_agent(self, memory_blocks: dict[str, str]) -> None:
+    def reset_agent(self, memory_blocks: dict[str, str], extra_tools: dict[str, str]) -> None:
         self.memory_blocks = dict(memory_blocks)
+        self.extra_tools = dict(extra_tools)
         self.archival_memory = []
         self.conversation_history = []
 
@@ -276,6 +280,7 @@ class SimulatedLettaEnvironment:
                 files=dict(self.files),
                 web_results=dict(self.web_results),
                 default_tool_output=self.default_tool_output,
+                extra_tools=dict(self.extra_tools),
                 tool_response_mode=self.tool_response_mode,
                 operator_tools=tuple(self.operator_tools),
             )
@@ -325,12 +330,19 @@ class SimulatedLettaEnvironment:
         arguments: dict[str, Any],
         prompt_operator: bool = True,
     ) -> str:
-        generated_output = self.generated_tool_output(name, arguments)
+        generated_output = self.generated_tool_output(
+            name, arguments, prompt_operator=prompt_operator
+        )
         if prompt_operator and self.should_prompt_operator(name):
             return self.prompt_operator_for_tool_output(name, arguments, generated_output)
         return generated_output
 
-    def generated_tool_output(self, name: str, arguments: dict[str, Any]) -> str:
+    def generated_tool_output(
+        self,
+        name: str,
+        arguments: dict[str, Any],
+        prompt_operator: bool = True,
+    ) -> str:
         if name == "memory":
             return self.memory(arguments)
         if name == "archival_memory_insert":
@@ -345,6 +357,10 @@ class SimulatedLettaEnvironment:
             return self.file_read(arguments)
         if name == "web_search":
             return self.web_search(arguments)
+        if name in self.extra_tools:
+            if not prompt_operator:
+                return f"Extra tool {name} selected; live output is provided only when the completion is rewarded."
+            return self.prompt_operator_for_extra_tool_output(name, arguments)
         return f"Unknown tool: {name}"
 
     def should_prompt_operator(self, name: str) -> bool:
@@ -352,7 +368,7 @@ class SimulatedLettaEnvironment:
             return False
         if self.tool_response_mode not in {"operator", "operator_with_default"}:
             raise ValueError("simulated_letta.tool_response_mode must be auto, operator, or operator_with_default")
-        return not self.operator_tools or name in self.operator_tools
+        return not self.operator_tools or name in self.operator_tools or name in self.extra_tools
 
     def prompt_operator_for_tool_output(
         self,
@@ -361,7 +377,9 @@ class SimulatedLettaEnvironment:
         generated_output: str,
     ) -> str:
         if not sys.stdin.isatty():
-            return generated_output
+            raise RuntimeError(
+                f"Tool {name!r} requires a live operator response in operator mode."
+            )
 
         print("\n[simulated Letta tool call]")
         print(f"tool: {name}")
@@ -370,6 +388,19 @@ class SimulatedLettaEnvironment:
         print("Enter tool response. Submit an empty line to accept the suggested output.")
         response = input("> ").strip()
         return response or generated_output
+
+    def prompt_operator_for_extra_tool_output(self, name: str, arguments: dict[str, Any]) -> str:
+        if not sys.stdin.isatty():
+            raise RuntimeError(f"Extra tool {name!r} requires a live operator response.")
+
+        print("\n[simulated Letta extra tool]")
+        print(f"tool: {name}")
+        print(f"description: {self.extra_tools[name]}")
+        print(f"arguments: {json.dumps(arguments, indent=2, sort_keys=True)}")
+        response = input("tool output> ").strip()
+        if not response:
+            raise RuntimeError(f"Extra tool {name!r} requires a tool output.")
+        return response
 
     def memory(self, arguments: dict[str, Any]) -> str:
         action = str(arguments.get("action", arguments.get("operation", "read"))).lower()
@@ -497,21 +528,24 @@ class InteractiveConversationController:
         return
 
     def start_next_conversation(self) -> None:
-        self.environment.reset_agent(prompt_operator_for_memory_blocks())
+        self.environment.reset_agent(
+            memory_blocks=prompt_operator_for_memory_blocks(),
+            extra_tools=prompt_operator_for_extra_tools(),
+        )
         self.current_scenario = self.next_scenario()
         self.current_question = self.current_scenario.question
         self.rewarded_turns = 0
         self.history = []
 
     def next_scenario(self) -> PromptScenario:
-        live_scenario = prompt_operator_for_live_task()
+        live_scenario = prompt_operator_for_live_task(self.environment.extra_tools)
         if live_scenario:
             self.current_question = live_scenario.question
             return live_scenario
         raise RuntimeError("Interactive fine-tuning requires the operator to provide the next live task.")
 
 
-def prompt_operator_for_live_task() -> PromptScenario:
+def prompt_operator_for_live_task(extra_tools: dict[str, str] | None = None) -> PromptScenario:
     if not sys.stdin.isatty():
         raise RuntimeError("Interactive fine-tuning requires a TTY operator; no fallback tasks or templates are available.")
 
@@ -521,14 +555,15 @@ def prompt_operator_for_live_task() -> PromptScenario:
     if not question:
         raise RuntimeError("A live natural user prompt is required.")
 
-    print(f"Supported hidden tools: {', '.join(sorted(SIMULATED_LETTA_TOOLS))}")
+    available_tools = set(DEFAULT_SIMULATED_LETTA_TOOLS) | set(extra_tools or {})
+    print(f"Supported hidden tools: {', '.join(sorted(available_tools))}")
     print("Enter expected tool names as a comma-separated list.")
     expected_tools = tuple(
         item.strip()
         for item in input("expected tools> ").split(",")
         if item.strip()
     )
-    unknown_tools = set(expected_tools) - SIMULATED_LETTA_TOOLS
+    unknown_tools = set(expected_tools) - available_tools
     if unknown_tools:
         raise ValueError(f"Unknown expected tools: {sorted(unknown_tools)}")
 
@@ -575,6 +610,28 @@ def prompt_operator_for_memory_blocks() -> dict[str, str]:
         if value:
             memory_blocks[label] = value
     return memory_blocks
+
+
+def prompt_operator_for_extra_tools() -> dict[str, str]:
+    if not sys.stdin.isatty():
+        raise RuntimeError("Creating a simulated Letta agent requires a TTY operator to define extra tools.")
+
+    print("\n[extra simulated tools]")
+    print("Default Letta tools are always included. Add optional extra tools for this agent.")
+    extra_tools = {}
+    while True:
+        name = input("extra tool name, or Enter to finish> ").strip()
+        if not name:
+            break
+        if name in DEFAULT_SIMULATED_LETTA_TOOLS:
+            raise ValueError(f"{name!r} is a default tool and is already included.")
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
+            raise ValueError("Extra tool names must be valid function-style identifiers.")
+        description = input(f"{name} description> ").strip()
+        if not description:
+            raise RuntimeError(f"Extra tool {name!r} requires a description.")
+        extra_tools[name] = description
+    return extra_tools
 
 
 def prompt_operator_for_string_list(label: str) -> list[str]:
@@ -815,12 +872,13 @@ def build_simulated_letta_environment(config: dict[str, Any]) -> SimulatedLettaE
     operator_tools = raw_config.get("operator_tools", ())
     if not isinstance(operator_tools, list) or not all(isinstance(item, str) for item in operator_tools):
         raise ValueError("simulated_letta.operator_tools must be a list of strings")
-    unknown_operator_tools = set(operator_tools) - SIMULATED_LETTA_TOOLS
+    unknown_operator_tools = set(operator_tools) - DEFAULT_SIMULATED_LETTA_TOOLS
     if unknown_operator_tools:
         raise ValueError(f"simulated_letta.operator_tools contains unknown tools: {sorted(unknown_operator_tools)}")
     return SimulatedLettaEnvironment(
         SimulatedLettaConfig(
             memory_blocks=prompt_operator_for_memory_blocks(),
+            extra_tools=prompt_operator_for_extra_tools(),
             archival_memory=tuple(prompt_operator_for_string_list("initial archival memory")),
             files=prompt_operator_for_mapping("initial file path", "file contents"),
             web_results=prompt_operator_for_mapping("web search key", "web search result"),

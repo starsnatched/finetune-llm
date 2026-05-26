@@ -113,8 +113,8 @@ uv run python main.py configs/tool_calling_grpo.yaml
 8. When `simulated_letta.tool_response_mode` is `operator`, expect the trainer to
    prompt you for a tool return whenever the model emits a tool call. Provide a
    realistic Letta-style tool response, or accept the simulator's suggested
-   response by submitting an empty line. Non-interactive shells fall back to the
-   generated response automatically.
+   response by submitting an empty line. Non-interactive shells must fail
+   clearly instead of inventing fallback tool returns.
 9. Sometimes ask complex logical questions during fine-tuning. These should
    require the model to combine a tool result with reasoning, choose the minimum
    necessary tool, and give a coherent conclusion. Be strict: reward only if the
@@ -131,3 +131,11 @@ uv run python main.py configs/tool_calling_grpo.yaml
 12. Do not seed `simulated_letta` with canned memory blocks, archival memory,
     files, web results, or default tool outputs in config. Define all of that
     live when the simulated agent is created.
+13. Default simulated Letta tools are always auto-included. When creating a new
+    simulated agent, decide live whether to add extra tools on top of the
+    defaults. For each extra tool, provide its name and description. If the LLM
+    invokes an extra tool during fine-tuning, return the tool output live.
+14. Stay actively present while fine-tuning is running. Keep monitoring training
+    progress, keep supplying the next natural prompt whenever the trainer asks,
+    keep judging reward or punishment strictly, and keep returning realistic
+    tool output text whenever the model invokes a tool.

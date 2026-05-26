@@ -19,6 +19,9 @@ After 11 rewards in a row, the trainer prompts the operator to define fresh
 memory blocks for a new simulated Letta agent.
 Initial memory blocks, archival memories, files, web results, and default tool
 output are also defined live by the operator at startup.
+Default simulated Letta tools are always included. When a new simulated agent is
+created, the operator can add extra tools live; if the model invokes one, the
+operator must provide the tool output live.
 
 The default config is deliberately conservative: it trains a small LoRA adapter,
 uses a low learning rate, and keeps a KL penalty active so tool-calling improves
